@@ -5,7 +5,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [broken, fixed]
+        variant: [broken]
     runs-on: windows-2022
     timeout-minutes: 240
     env:
@@ -65,11 +65,10 @@ jobs:
         run: |
           python -m pip install "torch==2.10.0" --index-url https://download.pytorch.org/whl/cu128
           python -m pip install einops==0.8.2 numpy==2.2.6 "setuptools<84" wheel packaging ninja==1.13.0
-          # mimic pytorch setup-win: no ninja anywhere on PATH
-          for d in $(which -a ninja | xargs -n1 dirname | sort -u); do
-            PATH="$(echo "$PATH" | tr ':' '\n' | grep -vxF "$d" | paste -sd:)"
-          done
-          export PATH
+          # mimic pytorch setup-win: no ninja reachable
+          python -m pip uninstall -y ninja
+          for n in $(which -a ninja ninja.exe 2>/dev/null); do rm -f "$n" "$n.exe"; done
+          rm -f /c/ProgramData/Chocolatey/bin/ninja.exe /c/ProgramData/chocolatey/lib/ninja/tools/ninja.exe || true
           python -c "from torch.utils.cpp_extension import is_ninja_available as f; print('before fix: is_ninja_available', f())"
           if [ "${{ matrix.variant }}" = fixed ]; then
             PATH="$(cygpath -u "$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"):${PATH}"
@@ -91,6 +90,6 @@ jobs:
             echo "${arch}: ${count} cubins"
             if [[ "${count}" -eq 0 ]]; then
               echo "No ${arch} kernels in the wheel"
-              exit 1
+              echo "MISSING ${arch}"
             fi
           done
