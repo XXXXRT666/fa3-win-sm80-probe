@@ -1,5 +1,5 @@
 name: fa3-win-sm80-probe
-on: [workflow_dispatch, push]
+on: [workflow_dispatch]
 jobs:
   build:
     strategy:
