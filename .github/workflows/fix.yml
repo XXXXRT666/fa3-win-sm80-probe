@@ -60,6 +60,9 @@ jobs:
             sed -i '/flags.append(f'"'"'ldflags = /i\    ldflags = [f for f in ldflags if f != "/LTCG"]' setup.py
           else
             sed -i '/flags.append(f'"'"'ldflags = /i\    ldflags.remove("/LTCG")' setup.py
+            # same code path as BuildExtension when is_ninja_available() is False
+            sed -i 's/"build_ext": BuildExtension}/"build_ext": BuildExtension.with_options(use_ninja=False)}/' setup.py
+            grep -n "use_ninja=False" setup.py
           fi
       - name: build
         run: |
