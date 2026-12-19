@@ -5,7 +5,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ninja: [fixed]
+        variant: [broken, fixed]
     runs-on: windows-2022
     timeout-minutes: 240
     env:
@@ -52,28 +52,35 @@ jobs:
           ref: bb25ba3ce4b1c8df5d4ef6a94807f0d3910599ca
           submodules: true
           path: fa
-      - name: patches (same as pytorch workflow)
+      - name: patches
         run: |
           cd fa/hopper
           sed -i 's/bare_metal_version != Version("12.8")/& and not is_offline_build()/' setup.py
-          sed -i '/flags.append(f'"'"'ldflags = /i\    ldflags.remove("/LTCG")' setup.py
-      - name: build (pytorch-like PATH, then the PR fix)
+          if [ "${{ matrix.variant }}" = fixed ]; then
+            sed -i '/flags.append(f'"'"'ldflags = /i\    ldflags = [f for f in ldflags if f != "/LTCG"]' setup.py
+          else
+            sed -i '/flags.append(f'"'"'ldflags = /i\    ldflags.remove("/LTCG")' setup.py
+          fi
+      - name: build
         run: |
           python -m pip install "torch==2.10.0" --index-url https://download.pytorch.org/whl/cu128
           python -m pip install einops==0.8.2 numpy==2.2.6 "setuptools<84" wheel packaging ninja==1.13.0
-          SCRIPTS="$(cygpath -u "$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')")"
-          # mimic pytorch setup-win: env Scripts dir not on PATH
-          PATH="$(echo "$PATH" | tr ':' '\n' | grep -vxF "$SCRIPTS" | paste -sd:)"; export PATH
-          python -c "from torch.utils.cpp_extension import is_ninja_available as f; print('before fix', f())"
-          # --- PR fix ---
-          PATH="$(cygpath -u "$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"):${PATH}"
+          # mimic pytorch setup-win: no ninja anywhere on PATH
+          for d in $(which -a ninja | xargs -n1 dirname | sort -u); do
+            PATH="$(echo "$PATH" | tr ':' '\n' | grep -vxF "$d" | paste -sd:)"
+          done
           export PATH
-          python -c "from torch.utils.cpp_extension import is_ninja_available; assert is_ninja_available(), 'ninja is not on PATH'"
+          python -c "from torch.utils.cpp_extension import is_ninja_available as f; print('before fix: is_ninja_available', f())"
+          if [ "${{ matrix.variant }}" = fixed ]; then
+            PATH="$(cygpath -u "$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"):${PATH}"
+            export PATH
+            python -c "from torch.utils.cpp_extension import is_ninja_available; assert is_ninja_available(), 'ninja is not on PATH'"
+          fi
           FA_FINAL_PACKAGE_DIR="$RUNNER_TEMP/out"
           cd fa/hopper
           python setup.py bdist_wheel -d "${FA_FINAL_PACKAGE_DIR}" -k --plat-name win_amd64 2>&1 | tee build.log
+          grep -n "Falling back" build.log || echo "no fallback warning"
           ls -la "${FA_FINAL_PACKAGE_DIR}"/*.whl
-          # --- PR wheel check ---
           CHECK_DIR="${RUNNER_TEMP}/fa3-wheel-check"
           rm -rf "${CHECK_DIR}"
           python -m zipfile -e "$(ls "${FA_FINAL_PACKAGE_DIR}"/*.whl | head -1)" "${CHECK_DIR}"
@@ -87,19 +94,3 @@ jobs:
               exit 1
             fi
           done
-      - name: inspect
-        if: always()
-        run: |
-          cd fa/hopper
-          grep -n "Falling back\|could not find ninja" build.log || echo "no fallback warning"
-          grep -no "nvcc[^ ]*.exe.\{0,40\}\|-gencode[= ][^ ]*" build.log | sort | uniq -c | head -20
-          find . -name build.ninja -print -exec grep -nE "cuda_post_cflags_sm80 =|^build .*(sm80|sm90|scheduler)" {} \;
-          P=$(find . -name "_C*.pyd" | head -1); echo "pyd=$P"
-          [ -n "$P" ] && cuobjdump -lelf "$P"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: logs-${{ matrix.ninja }}
-          path: |
-            fa/hopper/build.log
-            fa/hopper/build/**/build.ninja
