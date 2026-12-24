@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 340
     env:
       DISTUTILS_USE_SDK: 1
-      CUDA_VERSION: "132"
+      CUDA_VERSION: "130"
       FLASH_ATTENTION_FORCE_BUILD: "TRUE"
       FLASH_ATTENTION_OFFLINE_BUILD: "TRUE"
       NVCC_THREADS: "1"
@@ -66,7 +66,7 @@ jobs:
       - name: build
         run: |
           nvcc --version
-          python -m pip install -q "torch==2.12.1" --index-url "https://download.pytorch.org/whl/cu${CUDA_VERSION}"
+          python -m pip install -q "torch==2.10.0" --index-url "https://download.pytorch.org/whl/cu${CUDA_VERSION}"
           python -m pip install -q einops==0.8.2 ninja==1.13.0 numpy==2.2.6 "setuptools<84" wheel packaging
           PATH="$(cygpath -u "$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"):${PATH}"
           export PATH
@@ -89,9 +89,10 @@ jobs:
             fi
           done
           dumpbin -dependents "$(cygpath -w "${CHECK_DIR}/flash_attn_3/_C.pyd")" | grep -i "\.dll"
-      - name: load the wheel against torch cu130 2.10
+      - name: import the wheel
         run: |
-          python -m pip install -q "torch==2.10.0" --index-url https://download.pytorch.org/whl/cu130
           python -m pip install -q --no-deps "$RUNNER_TEMP"/out/*.whl
           cd "$RUNNER_TEMP"
+          python -c "import torch, flash_attn_interface; print(torch.__version__, torch.ops.flash_attn_3.fwd)"
+          python -m pip install -q "torch==2.12.1" --index-url https://download.pytorch.org/whl/cu132
           python -c "import torch, flash_attn_interface; print(torch.__version__, torch.ops.flash_attn_3.fwd)"
