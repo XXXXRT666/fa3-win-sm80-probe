@@ -9,7 +9,6 @@ jobs:
         include:
           - {set: small, off: "TRUE", flag: "-Xcompiler=/Zc:preprocessor"}
           - {set: wide, off: "FALSE", flag: "-Xcompiler=/Zc:preprocessor"}
-          - {set: small-ignore, off: "TRUE", flag: "-DCCCL_IGNORE_MSVC_TRADITIONAL_PREPROCESSOR_WARNING"}
     runs-on: windows-2022
     timeout-minutes: 340
     env:
@@ -59,6 +58,11 @@ jobs:
           sed -i '/flags.append(f'"'"'ldflags = /i\    ldflags = [f for f in ldflags if f != "/LTCG"]' setup.py
           sed -i 's#"-Xcompiler=/Zc:__cplusplus",#"${{ matrix.flag }}", &#' setup.py
           grep -n 'Zc:__cplusplus' setup.py | grep -F -- '${{ matrix.flag }}'
+          # CUDA 13 aligns CUtensorMap to 128 bytes, which MSVC can't pass by value (C2719).
+          # hopper/ comes first in the include path; use the 64 bytes of CUDA 12 there.
+          sed '/CUtensorMap_st {/,/} CUtensorMap;/s/alignas(128)/alignas(64)/' "$(cygpath -u "${CUDA_PATH}")/include/cuda.h" > cuda.h
+          grep -A 8 'CUtensorMap_st {' cuda.h
+          grep -A 8 'CUtensorMap_st {' cuda.h | grep -q 'alignas(64)'
       - name: build
         run: |
           nvcc --version
