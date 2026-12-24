@@ -1,30 +1,30 @@
-name: fa3-win-sm80-fix
+name: fa3-win-cuda13
 on: [workflow_dispatch, push]
 jobs:
   build:
+    name: "CUDA 13.2 ${{ matrix.set }}"
     strategy:
       fail-fast: false
       matrix:
-        variant: [broken]
+        include:
+          - {set: small, off: "TRUE"}
+          - {set: wide, off: "FALSE"}
     runs-on: windows-2022
-    timeout-minutes: 240
+    timeout-minutes: 340
     env:
       DISTUTILS_USE_SDK: 1
+      CUDA_VERSION: "132"
       FLASH_ATTENTION_FORCE_BUILD: "TRUE"
       FLASH_ATTENTION_OFFLINE_BUILD: "TRUE"
       NVCC_THREADS: "1"
       MAX_JOBS: "4"
-      TORCH_CUDA_ARCH_LIST: "8.0;8.6;9.0"
-      FLASH_ATTENTION_DISABLE_BACKWARD: "TRUE"
-      FLASH_ATTENTION_DISABLE_SPLIT: "TRUE"
-      FLASH_ATTENTION_DISABLE_PAGEDKV: "TRUE"
-      FLASH_ATTENTION_DISABLE_APPENDKV: "TRUE"
-      FLASH_ATTENTION_DISABLE_LOCAL: "TRUE"
       FLASH_ATTENTION_DISABLE_SOFTCAP: "TRUE"
-      FLASH_ATTENTION_DISABLE_PACKGQA: "TRUE"
+      # wide: backward, split, paged and fp8 as well, still hdim128 only
+      FLASH_ATTENTION_DISABLE_BACKWARD: ${{ matrix.off }}
+      FLASH_ATTENTION_DISABLE_SPLIT: ${{ matrix.off }}
+      FLASH_ATTENTION_DISABLE_PAGEDKV: ${{ matrix.off }}
+      FLASH_ATTENTION_DISABLE_FP8: ${{ matrix.off }}
       FLASH_ATTENTION_DISABLE_FP16: "TRUE"
-      FLASH_ATTENTION_DISABLE_FP8: "TRUE"
-      FLASH_ATTENTION_DISABLE_CLUSTER: "TRUE"
       FLASH_ATTENTION_DISABLE_HDIM64: "TRUE"
       FLASH_ATTENTION_DISABLE_HDIM96: "TRUE"
       FLASH_ATTENTION_DISABLE_HDIM192: "TRUE"
@@ -36,11 +36,11 @@ jobs:
         shell: bash
     steps:
       - run: git config --global core.longpaths true
-      - uses: Jimver/cuda-toolkit@v0.2.24
+      - uses: Jimver/cuda-toolkit@v0.2.36
         with:
-          cuda: "12.8.1"
+          cuda: "13.2.2"
           method: network
-          sub-packages: '["nvcc","cudart","cuobjdump","visual_studio_integration","nvrtc_dev","cublas_dev","cusparse_dev","cusolver_dev","curand_dev","cufft_dev","nvtx","thrust"]'
+          sub-packages: '["nvcc","nvvm","crt","nvptxcompiler","cudart","cuobjdump","thrust","visual_studio_integration"]'
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
       - run: rm -f /usr/bin/link
       - uses: actions/setup-python@v5
@@ -55,33 +55,18 @@ jobs:
       - name: patches
         run: |
           cd fa/hopper
-          sed -i 's/bare_metal_version != Version("12.8")/& and not is_offline_build()/' setup.py
-          if [ "${{ matrix.variant }}" = fixed ]; then
-            sed -i '/flags.append(f'"'"'ldflags = /i\    ldflags = [f for f in ldflags if f != "/LTCG"]' setup.py
-          else
-            sed -i '/flags.append(f'"'"'ldflags = /i\    ldflags.remove("/LTCG")' setup.py
-            # same code path as BuildExtension when is_ninja_available() is False
-            sed -i 's/"build_ext": BuildExtension}/"build_ext": BuildExtension.with_options(use_ninja=False)}/' setup.py
-            grep -n "use_ninja=False" setup.py
-          fi
+          sed -i '/flags.append(f'"'"'ldflags = /i\    ldflags = [f for f in ldflags if f != "/LTCG"]' setup.py
       - name: build
         run: |
-          python -m pip install "torch==2.10.0" --index-url https://download.pytorch.org/whl/cu128
-          python -m pip install einops==0.8.2 numpy==2.2.6 "setuptools<84" wheel packaging ninja==1.13.0
-          # mimic pytorch setup-win: no ninja reachable
-          python -m pip uninstall -y ninja
-          for n in $(which -a ninja ninja.exe 2>/dev/null); do rm -f "$n" "$n.exe"; done
-          rm -f /c/ProgramData/Chocolatey/bin/ninja.exe /c/ProgramData/chocolatey/lib/ninja/tools/ninja.exe || true
-          python -c "from torch.utils.cpp_extension import is_ninja_available as f; print('before fix: is_ninja_available', f())"
-          if [ "${{ matrix.variant }}" = fixed ]; then
-            PATH="$(cygpath -u "$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"):${PATH}"
-            export PATH
-            python -c "from torch.utils.cpp_extension import is_ninja_available; assert is_ninja_available(), 'ninja is not on PATH'"
-          fi
+          nvcc --version
+          python -m pip install -q "torch==2.12.1" --index-url "https://download.pytorch.org/whl/cu${CUDA_VERSION}"
+          python -m pip install -q einops==0.8.2 ninja==1.13.0 numpy==2.2.6 "setuptools<84" wheel packaging
+          PATH="$(cygpath -u "$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"):${PATH}"
+          export PATH
           FA_FINAL_PACKAGE_DIR="$RUNNER_TEMP/out"
           cd fa/hopper
-          python setup.py bdist_wheel -d "${FA_FINAL_PACKAGE_DIR}" -k --plat-name win_amd64 2>&1 | tee build.log
-          grep -n "Falling back" build.log || echo "no fallback warning"
+          python -c "from torch.utils.cpp_extension import is_ninja_available; assert is_ninja_available(), 'ninja is not on PATH'"
+          python setup.py bdist_wheel -d "${FA_FINAL_PACKAGE_DIR}" -k --plat-name win_amd64
           ls -la "${FA_FINAL_PACKAGE_DIR}"/*.whl
           CHECK_DIR="${RUNNER_TEMP}/fa3-wheel-check"
           rm -rf "${CHECK_DIR}"
@@ -93,6 +78,13 @@ jobs:
             echo "${arch}: ${count} cubins"
             if [[ "${count}" -eq 0 ]]; then
               echo "No ${arch} kernels in the wheel"
-              echo "MISSING ${arch}"
+              exit 1
             fi
           done
+          dumpbin -dependents "$(cygpath -w "${CHECK_DIR}/flash_attn_3/_C.pyd")" | grep -i "\.dll"
+      - name: load the wheel against torch cu130 2.10
+        run: |
+          python -m pip install -q "torch==2.10.0" --index-url https://download.pytorch.org/whl/cu130
+          python -m pip install -q --no-deps "$RUNNER_TEMP"/out/*.whl
+          cd "$RUNNER_TEMP"
+          python -c "import torch, flash_attn_interface; print(torch.__version__, torch.ops.flash_attn_3.fwd)"
