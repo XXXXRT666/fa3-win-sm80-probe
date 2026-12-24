@@ -7,8 +7,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {set: small, off: "TRUE"}
-          - {set: wide, off: "FALSE"}
+          - {set: small, off: "TRUE", flag: "-Xcompiler=/Zc:preprocessor"}
+          - {set: wide, off: "FALSE", flag: "-Xcompiler=/Zc:preprocessor"}
+          - {set: small-ignore, off: "TRUE", flag: "-DCCCL_IGNORE_MSVC_TRADITIONAL_PREPROCESSOR_WARNING"}
     runs-on: windows-2022
     timeout-minutes: 340
     env:
@@ -56,6 +57,8 @@ jobs:
         run: |
           cd fa/hopper
           sed -i '/flags.append(f'"'"'ldflags = /i\    ldflags = [f for f in ldflags if f != "/LTCG"]' setup.py
+          sed -i 's#"-Xcompiler=/Zc:__cplusplus",#"${{ matrix.flag }}", &#' setup.py
+          grep -n 'Zc:__cplusplus' setup.py | grep -F -- '${{ matrix.flag }}'
       - name: build
         run: |
           nvcc --version
